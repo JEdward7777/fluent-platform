@@ -4,15 +4,52 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$SCRIPT_DIR"
 
-# The standalone reviewer selects its runtime in the API checkout.
-if [[ "${1:-}" == license-reviewer ]]; then
-  shift
-  reviewer="${API_CONTEXT:-../fluent-api}/license-reviewer.sh"
+launch_license_reviewer() {
+  local reviewer="${API_CONTEXT:-../fluent-api}/license-reviewer.sh"
+  local runtime='' network_set=false database network
+  local -a args=("$@") launch=("$reviewer")
   if [[ ! -x "$reviewer" ]]; then
     echo "License reviewer launcher not found at $reviewer. Check the API checkout or API_CONTEXT." >&2
     exit 1
   fi
-  exec "$reviewer" "$@"
+
+  # Read launcher options only. Forward the original arguments unchanged.
+  while (($#)); do
+    case "$1" in
+      -h|--help) exec "$reviewer" "${args[@]}" ;;
+      --) break ;;
+      --runtime=*) runtime="${1#*=}" ;;
+      --network=*) network_set=true ;;
+      --runtime|--network|--ui|--port)
+        if (($# < 2)); then exec "$reviewer" "${args[@]}"; fi
+        case "$1" in
+          --runtime) runtime="$2" ;;
+          --network) network_set=true ;;
+        esac
+        shift
+        ;;
+    esac
+    shift
+  done
+
+  if [[ -z "$runtime" || "$runtime" == docker ]] &&
+    database="$(docker compose ps --quiet --status running db 2>/dev/null)" &&
+    [[ -n "$database" && "$database" != *$'\n'* ]]; then
+    if [[ -z "$runtime" ]]; then launch+=(--runtime=docker); fi
+    # The db alias is available on the Compose network shared with the reviewer.
+    if [[ "$network_set" == false && -z "${LICENSE_REVIEWER_NETWORK:-}" ]] &&
+      network="$(docker inspect --format '{{range $name, $endpoint := .NetworkSettings.Networks}}{{range $endpoint.Aliases}}{{if eq . "db"}}{{println $name}}{{end}}{{end}}{{end}}' "$database" 2>/dev/null)" &&
+      [[ -n "$network" && "$network" != *$'\n'* ]] &&
+      [[ "$(docker network inspect --format '{{.Driver}}' -- "$network" 2>/dev/null)" == bridge ]]; then
+      launch+=("--network=$network")
+    fi
+  fi
+  exec "${launch[@]}" ${args[@]+"${args[@]}"}
+}
+
+if [[ "${1:-}" == license-reviewer ]]; then
+  shift
+  launch_license_reviewer "$@"
 fi
 
 # ── Runtime detection (prefer native Podman pods) ─────────────────────────────
@@ -849,7 +886,7 @@ Database:
   db:studio               Launch Drizzle Studio on the host
 
 License review:
-  license-reviewer [args]  Launch the standalone reviewer from the API checkout
+  license-reviewer [args]  Launch the reviewer on the running Compose database network when available
 
 Lifecycle:
   clean [service]         Remove containers and volumes
