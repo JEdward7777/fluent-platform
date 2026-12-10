@@ -6,7 +6,7 @@ cd "$SCRIPT_DIR"
 
 launch_license_reviewer() {
   local reviewer="${API_CONTEXT:-../fluent-api}/license-reviewer.sh"
-  local runtime='' network_set=false database network
+  local runtime='' ui=web network_set=false database network engine_version engine_major
   local -a args=("$@") launch=("$reviewer")
   if [[ ! -x "$reviewer" ]]; then
     echo "License reviewer launcher not found at $reviewer. Check the API checkout or API_CONTEXT." >&2
@@ -19,11 +19,13 @@ launch_license_reviewer() {
       -h|--help) exec "$reviewer" "${args[@]}" ;;
       --) break ;;
       --runtime=*) runtime="${1#*=}" ;;
+      --ui=*) ui="${1#*=}" ;;
       --network=*) network_set=true ;;
       --runtime|--network|--ui|--port)
         if (($# < 2)); then exec "$reviewer" "${args[@]}"; fi
         case "$1" in
           --runtime) runtime="$2" ;;
+          --ui) ui="$2" ;;
           --network) network_set=true ;;
         esac
         shift
@@ -32,17 +34,26 @@ launch_license_reviewer() {
     shift
   done
 
-  if [[ -z "$runtime" || "$runtime" == docker ]] &&
+  # A supplied network may belong to Podman. Leave it to the standalone launcher.
+  if [[ "$network_set" == false && -z "${LICENSE_REVIEWER_NETWORK:-}" ]] &&
+    [[ -z "$runtime" || "$runtime" == docker ]] &&
     database="$(docker compose ps --quiet --status running db 2>/dev/null)" &&
-    [[ -n "$database" && "$database" != *$'\n'* ]]; then
-    if [[ -z "$runtime" ]]; then launch+=(--runtime=docker); fi
-    # The db alias is available on the Compose network shared with the reviewer.
-    if [[ "$network_set" == false && -z "${LICENSE_REVIEWER_NETWORK:-}" ]] &&
-      network="$(docker inspect --format '{{range $name, $endpoint := .NetworkSettings.Networks}}{{range $endpoint.Aliases}}{{if eq . "db"}}{{println $name}}{{end}}{{end}}{{end}}' "$database" 2>/dev/null)" &&
-      [[ -n "$network" && "$network" != *$'\n'* ]] &&
-      [[ "$(docker network inspect --format '{{.Driver}}' -- "$network" 2>/dev/null)" == bridge ]]; then
-      launch+=("--network=$network")
+    [[ -n "$database" && "$database" != *$'\n'* ]] &&
+    network="$(docker inspect --format '{{range $name, $endpoint := .NetworkSettings.Networks}}{{range $endpoint.Aliases}}{{if eq . "db"}}{{println $name}}{{end}}{{end}}{{end}}' "$database" 2>/dev/null)" &&
+    [[ -n "$network" && "$network" != *$'\n'* ]] &&
+    [[ "$(docker network inspect --format '{{.Driver}} {{.Internal}}' -- "$network" 2>/dev/null)" == 'bridge false' ]]; then
+    if [[ -z "$runtime" ]]; then
+      if [[ "$ui" == web ]]; then
+        # Match the standalone launcher's minimum Docker Engine for web mode.
+        engine_version="$(docker version --format '{{.Server.Version}}' 2>/dev/null)" || engine_version=''
+        engine_major="${engine_version%%.*}"
+        if [[ ! "$engine_major" =~ ^[0-9]+$ ]] || ((10#$engine_major < 28)); then
+          exec "${launch[@]}" ${args[@]+"${args[@]}"}
+        fi
+      fi
+      launch+=(--runtime=docker)
     fi
+    launch+=("--network=$network")
   fi
   exec "${launch[@]}" ${args[@]+"${args[@]}"}
 }
