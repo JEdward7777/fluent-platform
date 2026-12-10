@@ -16,7 +16,19 @@ launch_license_reviewer() {
   # Read launcher options only. Forward the original arguments unchanged.
   while (($#)); do
     case "$1" in
-      -h|--help) exec "$reviewer" "${args[@]}" ;;
+      -h|--help)
+        cat <<'USAGE'
+Usage: ./fluent.sh license-reviewer [launcher options] [-- classifier options]
+
+Set API_CONTEXT in the shell to use a different Fluent API checkout.
+For the running Platform Compose database, set DATABASE_URL to use the db
+service hostname and its container port (5432) with your database credentials
+and name. Inside the reviewer container, localhost refers to the reviewer.
+A shell DATABASE_URL takes precedence over the API checkout's .env.
+
+USAGE
+        exec "$reviewer" "${args[@]}"
+        ;;
       --) break ;;
       --runtime=*) runtime="${1#*=}" ;;
       --ui=*) ui="${1#*=}" ;;
